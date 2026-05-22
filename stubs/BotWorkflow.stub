@@ -1,0 +1,167 @@
+<?php
+
+// =============================================================================
+// Example Workflow – copy this file as a starting point.
+//
+// This example implements a simple 3-path support bot:
+//
+//   welcome.start
+//       └── welcome.menu
+//               ├── "General inquiry"  → info.start  → answer + goodbye loop
+//               ├── "Send documents"   → docs.start  → attach flow
+//               └── "Talk to an agent" → advisor     → open conversation
+//
+// Steps are plain methods named step_{dot_replaced_by_underscore}().
+// The run() method resolves the current step and calls the right method.
+//
+// To register more steps, add the step name to $default_steps and create
+// the matching method. That's it.
+// =============================================================================
+
+namespace App\Services\Chatwoot;
+
+use Dantepiazza\LaravelChatwoot\Services\ChatwootProvider;
+
+class BotWorkflow extends ChatwootProvider
+{
+    // -------------------------------------------------------------------------
+    // Constructor: configure the workflow before the parent boots
+    // -------------------------------------------------------------------------
+
+    public function __construct(array $payload)
+    {
+        // Set development = true while building so the bot responds even when
+        // the conversation is "open". Remember to remove this in production.
+        $this->development = false;
+
+        // Every step the bot can navigate to must be listed here.
+        // This list is used to recognise button replies on WhatsApp.
+        $this->default_steps = [
+            'finish',
+            'advisor',
+            'welcome.start',
+            'welcome.menu',
+            'info.start',
+            'docs.start',
+        ];
+
+        // Maps each step+action to the button options shown to the user.
+        // Format: [step => [action => [label => target_step_or_action]]]
+        // The empty-string action '' represents the default (first-entry) state.
+        $this->default_steps_responses = [
+            'welcome.menu' => [
+                '' => [
+                    'General inquiry'  => 'info.start',
+                    'Send documents'   => 'docs.start',
+                    'Talk to an agent' => 'advisor',
+                ],
+            ],
+            'info.start' => $this->buildGoodbyeButtons('welcome.menu'),
+            'docs.start' => $this->buildAttachButtons('docs.start', 'welcome.menu'),
+        ];
+
+        // Custom attributes stored in the Chatwoot conversation.
+        // 'step' is required – it tracks where the user is in the flow.
+        // Add any extra attributes your workflow needs to persist here.
+        $this->default_attributes = [
+            'step' => 'welcome.start',
+        ];
+
+        parent::__construct($payload);
+    }
+
+    // -------------------------------------------------------------------------
+    // run() – dispatches execution to the method matching the current step
+    // -------------------------------------------------------------------------
+
+    public function run(): void
+    {
+        // Convert "some.step" → "step_some_step" and call the method if it exists.
+        $method = 'step_' . str_replace('.', '_', $this->step);
+
+        if (method_exists($this, $method)) {
+            $this->$method();
+        }
+        // If no method is found the request is silently ignored.
+        // You could log or throw here if you prefer strict step validation.
+    }
+
+    // -------------------------------------------------------------------------
+    // Steps
+    // -------------------------------------------------------------------------
+
+    /**
+     * Entry point. Called the very first time a conversation starts.
+     * Also called after every "finish" to reset the flow.
+     */
+    protected function step_welcome_start(): void
+    {
+        $this->send("👋 Hello! I'm your virtual assistant.\n\nHow can I help you today?");
+        $this->step_welcome_menu();
+    }
+
+    /**
+     * Main menu. Shows the three available paths.
+     */
+    protected function step_welcome_menu(): void
+    {
+        $this->nextStep('welcome.menu')
+            ->send('Please choose an option:', $this->default_steps_responses['welcome.menu'][''])
+            ->stop();
+    }
+
+    /**
+     * General inquiry path.
+     * Sends an informational message and asks if the user needs anything else.
+     */
+    protected function step_info_start(): void
+    {
+        // goodbye() sends $message, then asks "Anything else?" with Yes/No buttons.
+        // "Yes" goes back to 'welcome.menu'; "No" goes to 'finish'.
+        $this->goodbye(
+            "ℹ️ Here is the information you requested.\n\nhttps://example.com/info",
+            $this->default_steps_responses['info.start']['goodbye']
+        );
+    }
+
+    /**
+     * Document upload path.
+     * Uses the attach() helper to manage a multi-message file-upload flow.
+     */
+    protected function step_docs_start(): void
+    {
+        // attach() returns true only when the user confirms they are done.
+        // While waiting for files it calls stop() internally.
+        if ($this->attach('Please send your documents.', 'welcome.menu')) {
+            // Files received – open the conversation for a human agent.
+            $this->open(
+                tags: ['documents'],
+                team: 0, // set to your team ID if needed
+                message: "✅ Documents received!\n\nAn agent will follow up shortly.",
+            );
+        }
+    }
+
+    /**
+     * Human handoff.
+     * Opens the conversation and assigns it to a team.
+     */
+    protected function step_advisor(): void
+    {
+        $this->open(
+            tags: ['support'],
+            team: 0, // set to your team ID if needed
+            message: "An agent will be with you shortly. ⏳",
+        );
+    }
+
+    /**
+     * Closing step. Resets the flow back to the start.
+     */
+    protected function step_finish(): void
+    {
+        $this->send("Thank you for contacting us! Feel free to reach out whenever you need. 😊")
+            ->nextStep('welcome.start')
+            ->stop();
+    }
+}
